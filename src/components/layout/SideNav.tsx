@@ -84,6 +84,7 @@ const PAGE_PLATFORM_MAP: Partial<Record<Page, PlatformId>> = {
   workbuddy: 'workbuddy',
   workbuddy_ai: 'workbuddy_ai',
   minimaxcode: 'minimaxcode',
+  'deepseek-harness': 'deepseek_harness',
 };
 
 const APP_DISPLAY_NAME =

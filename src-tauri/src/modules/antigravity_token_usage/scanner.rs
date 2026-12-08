@@ -124,6 +124,48 @@ struct CachedTurnGroup {
     estimated: TurnEstimatedTotals,
 }
 
+#[inline]
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedConversationMeta {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    preview: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    workspace_uris: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    parent_conversation_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    agent_name: String,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    nesting_depth: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_modified_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_hint: Option<String>,
+}
+
+impl CachedConversationMeta {
+    fn is_empty(&self) -> bool {
+        self.title.is_empty()
+            && self.preview.is_empty()
+            && self.workspace_uris.is_empty()
+            && self.parent_conversation_id.is_empty()
+            && self.agent_name.is_empty()
+            && self.nesting_depth == 0
+            && self.project_id.is_empty()
+            && self.last_modified_ms.is_none()
+            && self.model_hint.is_none()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CachedConversationTelemetry {
     fingerprint: FileFingerprint,
@@ -132,6 +174,12 @@ struct CachedConversationTelemetry {
     created_at_ms: Option<i64>,
     is_native_swarm_worker: bool,
     groups: Vec<CachedTurnGroup>,
+    meta: CachedConversationMeta,
+}
+
+#[inline]
+fn has_meaningful_telemetry(tel: &CachedConversationTelemetry) -> bool {
+    !tel.groups.is_empty() || tel.db_step_count > 0
 }
 
 /// Compact 14-tuple struct for `CachedTurnGroup` (serializes as a compact JSON integer array):
@@ -164,6 +212,8 @@ struct PersistedConvEntry {
     #[serde(default)]
     sw: bool,
     g: Vec<CompactGroupTuple>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    meta: Option<CachedConversationMeta>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1935,6 +1985,37 @@ pub fn build_conversation_detail(
         });
     }
 
+    // Fallback for deleted sessions whose raw files were removed: reconstruct turn summaries from cached groups.
+    if turns.is_empty() && !conv.turn_groups.is_empty() {
+        let mut sorted_groups: Vec<&ResolvedTurnGroup> = conv.turn_groups.iter().collect();
+        sorted_groups.sort_by_key(|g| g.max_ts_ms.unwrap_or(0));
+        for (idx, g) in sorted_groups.into_iter().enumerate() {
+            let is_exact = g.exact_turn_count > 0;
+            let (estimated_cost_usd, cache_savings_usd) = if is_exact {
+                estimate_exact_cost_usd(&g.model_id, &g.exact)
+            } else {
+                (0.0, 0.0)
+            };
+            turns.push(TurnUsageRecord {
+                step_index: idx,
+                timestamp: g.max_ts_ms.and_then(format_utc_ms),
+                model_id: g.model_id.clone(),
+                model_display_name: g.model_display_name.clone(),
+                raw_model_enum: None,
+                response_model: None,
+                api_provider: g.api_provider.clone(),
+                is_exact,
+                source: conv.summary.data_source,
+                status: 0,
+                exact: g.exact,
+                estimated: g.estimated,
+                estimated_cost_usd,
+                cache_savings_usd,
+                message_id: None,
+            });
+        }
+    }
+
     let audit = build_conversation_context_audit(
         effective_root,
         conversation_id,
@@ -1971,6 +2052,7 @@ fn extract_conversation_telemetry(task: &ExtractionTask) -> ExtractionOutcome {
                         created_at_ms,
                         is_native_swarm_worker,
                         groups,
+                        meta: CachedConversationMeta::default(),
                     },
                     warning: None,
                 };
@@ -2002,6 +2084,7 @@ fn extract_conversation_telemetry(task: &ExtractionTask) -> ExtractionOutcome {
                     created_at_ms,
                     is_native_swarm_worker: false,
                     groups,
+                    meta: CachedConversationMeta::default(),
                 },
                 warning,
             };
@@ -2021,6 +2104,7 @@ fn extract_conversation_telemetry(task: &ExtractionTask) -> ExtractionOutcome {
                     created_at_ms: parsed.created_at_ms,
                     is_native_swarm_worker: false,
                     groups,
+                    meta: CachedConversationMeta::default(),
                 },
                 warning,
             };
@@ -2036,6 +2120,7 @@ fn extract_conversation_telemetry(task: &ExtractionTask) -> ExtractionOutcome {
             created_at_ms: None,
             is_native_swarm_worker: false,
             groups: Vec::new(),
+            meta: CachedConversationMeta::default(),
         },
         warning,
     }
@@ -2374,6 +2459,7 @@ impl AntigravityScanner {
                     created_at_ms: p_entry.cat,
                     is_native_swarm_worker: p_entry.sw,
                     groups,
+                    meta: p_entry.meta.unwrap_or_default(),
                 },
             );
         }
@@ -2494,6 +2580,7 @@ impl AntigravityScanner {
                     cat: tel.created_at_ms,
                     sw: tel.is_native_swarm_worker,
                     g: g_tuples,
+                    meta: (!tel.meta.is_empty()).then(|| tel.meta.clone()),
                 },
             );
         }
@@ -2847,14 +2934,13 @@ impl AntigravityScanner {
             };
         }
 
+        self.ensure_disk_cache_loaded();
         if force_full {
-            self.telemetry_cache.clear();
+            // Force re-extraction of all live files on disk while preserving cached entries
+            // for conversations whose source files have already been deleted.
             self.annotation_cache.clear();
             self.rpc_meta_cache.clear();
             self.swarm_dir_cache.clear();
-            self.cache_loaded_from_disk = true;
-        } else {
-            self.ensure_disk_cache_loaded();
         }
 
         let mut warnings = Vec::new();
@@ -3009,11 +3095,17 @@ impl AntigravityScanner {
 
         let total_db_files = db_files.len();
 
-        let mut all_ids: HashSet<String> = HashSet::with_capacity(total_db_files + 64);
+        let mut all_ids: HashSet<String> =
+            HashSet::with_capacity(total_db_files + self.telemetry_cache.len() + 64);
         all_ids.extend(summary_rows.keys().cloned());
         all_ids.extend(db_files.keys().cloned());
         all_ids.extend(rpc_sessions.keys().cloned());
         all_ids.extend(transcript_only_files.keys().cloned());
+        for (cached_id, cached_tel) in &self.telemetry_cache {
+            if has_meaningful_telemetry(cached_tel) {
+                all_ids.insert(cached_id.clone());
+            }
+        }
 
         let mut sorted_ids: Vec<String> = all_ids.into_iter().collect();
         sorted_ids.sort_unstable();
@@ -3029,6 +3121,17 @@ impl AntigravityScanner {
             let rpc_entry = rpc_sessions.get(id);
             let tr_entry = transcript_only_files.get(id);
             let has_db = db_entry.is_some();
+            let has_any_source =
+                has_db || rpc_entry.is_some_and(|r| r.has_usage) || tr_entry.is_some();
+
+            if !has_any_source {
+                if let Some(cached) = self.telemetry_cache.get(id) {
+                    if has_meaningful_telemetry(cached) {
+                        extracted_by_id.insert(id.clone(), cached.clone());
+                        continue;
+                    }
+                }
+            }
 
             let (db_path, db_size, db_mtime_ms, wal_size, wal_mtime_ms) = match db_entry {
                 Some((p, ds, dm, ws, wm)) => (Some(p.clone()), *ds, *dm, *ws, *wm),
@@ -3097,9 +3200,12 @@ impl AntigravityScanner {
         let outcomes = parallel_extract(&miss_tasks);
 
         let mut db_warnings: Vec<(String, String)> = Vec::new();
-        for outcome in outcomes {
+        for mut outcome in outcomes {
             if let Some(w) = outcome.warning {
                 db_warnings.push((outcome.conversation_id.clone(), w));
+            }
+            if let Some(prev) = self.telemetry_cache.get(&outcome.conversation_id) {
+                outcome.telemetry.meta = prev.meta.clone();
             }
             self.telemetry_cache
                 .insert(outcome.conversation_id.clone(), outcome.telemetry.clone());
@@ -3112,12 +3218,13 @@ impl AntigravityScanner {
         self.telemetry_cache
             .retain(|k, _| extracted_by_id.contains_key(k));
         let tel_pruned = self.telemetry_cache.len() != prev_tel_len;
+        let mut meta_dirty = false;
 
-        if !miss_tasks.is_empty() || force_full || aux_cache_dirty || tel_pruned {
-            self.persist_disk_cache();
-        }
-
-        let mut parent_by_id: HashMap<String, String> = HashMap::with_capacity(sorted_ids.len());
+        let mut parent_by_id: HashMap<String, String> = HashSet::new()
+            .into_iter()
+            .map(|x: String| (x.clone(), x))
+            .collect();
+        parent_by_id.reserve(sorted_ids.len());
         let mut agent_by_id: HashMap<String, String> = HashMap::with_capacity(sorted_ids.len());
         let mut kind_by_id: HashMap<String, ConversationKind> =
             HashMap::with_capacity(sorted_ids.len());
@@ -3131,12 +3238,19 @@ impl AntigravityScanner {
             let rpc = rpc_sessions.get(id);
             let worker = swarm_workers.get(id);
             let tel = extracted_by_id.get(id);
+            let cached_meta = tel.map(|t| &t.meta);
 
             let parent_id = sum
                 .map(|s| s.parent_conversation_id.as_str())
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string)
                 .or_else(|| worker.map(|w| w.coordinator_id.clone()))
+                .or_else(|| {
+                    cached_meta
+                        .map(|m| m.parent_conversation_id.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
                 .unwrap_or_default();
 
             let agent_name = sum
@@ -3144,12 +3258,24 @@ impl AntigravityScanner {
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string)
                 .or_else(|| worker.map(|w| w.agent_name.clone()))
+                .or_else(|| {
+                    cached_meta
+                        .map(|m| m.agent_name.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
                 .unwrap_or_default();
 
-            let nesting_depth = sum.map(|s| s.nesting_depth).unwrap_or(0);
+            let nesting_depth = sum
+                .map(|s| s.nesting_depth)
+                .filter(|&d| d > 0)
+                .or_else(|| cached_meta.map(|m| m.nesting_depth))
+                .unwrap_or(0);
             let is_native_swarm = tel.is_some_and(|t| t.is_native_swarm_worker);
+            let has_cached_model_hint =
+                cached_meta.and_then(|m| m.model_hint.as_deref()).is_some();
 
-            let kind = if worker.is_some() || is_native_swarm {
+            let kind = if worker.is_some() || is_native_swarm || has_cached_model_hint {
                 ConversationKind::Swarm
             } else if !parent_id.is_empty() || !agent_name.is_empty() || nesting_depth > 0 {
                 ConversationKind::Subagent
@@ -3162,13 +3288,24 @@ impl AntigravityScanner {
                 .filter(|s| !s.is_empty())
                 .or_else(|| ann.and_then(|a| a.title.as_deref()))
                 .or_else(|| rpc.and_then(|r| r.title.as_deref()))
+                .or_else(|| {
+                    cached_meta
+                        .map(|m| m.title.trim())
+                        .filter(|s| !s.is_empty())
+                })
                 .unwrap_or("")
                 .to_string();
 
-            let ws = match sum {
-                Some(s) => decode_workspace_uris(&s.workspace_uris),
-                None => decode_workspace_uris(""),
-            };
+            let effective_ws_uris = sum
+                .map(|s| s.workspace_uris.trim())
+                .filter(|s| !s.is_empty() && *s != "[]" && *s != "null")
+                .or_else(|| {
+                    cached_meta
+                        .map(|m| m.workspace_uris.trim())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or("");
+            let ws = decode_workspace_uris(effective_ws_uris);
 
             if !parent_id.is_empty() && kind == ConversationKind::Swarm {
                 swarm_coordinators.insert(parent_id.clone());
@@ -3246,7 +3383,9 @@ impl AntigravityScanner {
                 }
             }
 
-            let conv_model_hint = worker.and_then(|w| w.model_hint.clone());
+            let conv_model_hint = worker
+                .and_then(|w| w.model_hint.clone())
+                .or_else(|| tel.meta.model_hint.clone());
             let conv_model_hint_str = conv_model_hint.as_deref();
 
             let mut turn_groups: Vec<ResolvedTurnGroup> = Vec::with_capacity(tel.groups.len());
@@ -3394,7 +3533,8 @@ impl AntigravityScanner {
                     )
                 };
 
-            let summary_last_mod_ms = sum.and_then(|s| s.last_modified_ms);
+            let summary_last_mod_ms =
+                sum.and_then(|s| s.last_modified_ms).or(tel.meta.last_modified_ms);
             let mut last_modified_ms: Option<i64> = match (summary_last_mod_ms, latest_turn_ms) {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (Some(a), None) => Some(a),
@@ -3432,14 +3572,68 @@ impl AntigravityScanner {
 
             let nesting_depth = sum
                 .map(|s| s.nesting_depth)
-                .unwrap_or(0)
+                .unwrap_or(tel.meta.nesting_depth)
                 .max(usize::from(!parent_conversation_id.is_empty()));
+
+            let preview = sum
+                .map(|s| s.preview.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(tel.meta.preview.as_str())
+                .to_string();
+
+            let project_id = sum
+                .map(|s| s.project_id.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(tel.meta.project_id.as_str())
+                .to_string();
+
+            let is_live = sum.is_some()
+                || db_files.contains_key(id)
+                || rpc_sessions.contains_key(id)
+                || transcript_only_files.contains_key(id);
+            let status = if let Some(s) = sum {
+                s.status.clone()
+            } else if !is_live {
+                "deleted".to_string()
+            } else {
+                String::new()
+            };
+
+            let ws_uri_to_persist = sum
+                .map(|s| s.workspace_uris.trim())
+                .filter(|s| !s.is_empty() && *s != "[]" && *s != "null")
+                .map(ToString::to_string)
+                .unwrap_or_else(|| {
+                    if !ws.workspace_uri.is_empty() {
+                        ws.workspace_uri.clone()
+                    } else {
+                        tel.meta.workspace_uris.clone()
+                    }
+                });
+
+            let updated_meta = CachedConversationMeta {
+                title: title.clone(),
+                preview: preview.clone(),
+                workspace_uris: ws_uri_to_persist,
+                parent_conversation_id: parent_conversation_id.clone(),
+                agent_name: agent_name.clone(),
+                nesting_depth,
+                project_id: project_id.clone(),
+                last_modified_ms,
+                model_hint: conv_model_hint.clone(),
+            };
+            if let Some(cached_entry) = self.telemetry_cache.get_mut(id) {
+                if cached_entry.meta != updated_meta {
+                    cached_entry.meta = updated_meta;
+                    meta_dirty = true;
+                }
+            }
 
             let summary_item = ConversationSummaryItem {
                 conversation_id: id.clone(),
                 title,
                 display_title,
-                preview: sum.map(|s| s.preview.clone()).unwrap_or_default(),
+                preview,
                 kind,
                 client_source: ClientSourceKind::Desktop,
                 has_swarm_children: swarm_coordinators.contains(id),
@@ -3450,8 +3644,8 @@ impl AntigravityScanner {
                 workspace_uri: ws.workspace_uri,
                 workspace_path: ws.workspace_path,
                 workspace_name: ws.workspace_name,
-                project_id: sum.map(|s| s.project_id.clone()).unwrap_or_default(),
-                status: sum.map(|s| s.status.clone()).unwrap_or_default(),
+                project_id,
+                status,
                 created_at: tel.created_at_ms.and_then(format_utc_ms),
                 last_modified_time,
                 step_count,
@@ -3483,6 +3677,10 @@ impl AntigravityScanner {
                 model_breakdown,
                 children: Vec::new(),
             });
+        }
+
+        if !miss_tasks.is_empty() || force_full || aux_cache_dirty || tel_pruned || meta_dirty {
+            self.persist_disk_cache();
         }
 
         let mut children_map: HashMap<String, Vec<ChildConversationRef>> = HashMap::new();
@@ -3638,6 +3836,27 @@ mod tests {
         // Verify cache was written in `cache_dir` and NOT inside `data_dir`
         assert!(cache_dir.exists());
         assert!(!data_dir.join("scan-cache-v3.json").exists());
+
+        // Delete the conversation SQLite file and annotation metadata on disk, then verify
+        // incremental scan, full rescan (`force_full = true`), and fresh restart all preserve its tokens & metadata!
+        std::fs::remove_file(&db_path).expect("delete conv-1.db");
+        let _ = std::fs::remove_dir_all(data_dir.join("annotations"));
+
+        let res_after_del = scanner2.scan(false);
+        assert_eq!(res_after_del.conversations.len(), 1);
+        assert_eq!(res_after_del.conversations[0].summary.exact.total_tokens, 5300);
+        assert_eq!(res_after_del.conversations[0].summary.status, "deleted");
+
+        let res_force_full = scanner2.scan(true);
+        assert_eq!(res_force_full.conversations.len(), 1);
+        assert_eq!(res_force_full.conversations[0].summary.exact.total_tokens, 5300);
+
+        let mut scanner_restart = AntigravityScanner::new(Some(data_dir.clone()), cache_dir.clone(), true);
+        let res_restart = scanner_restart.scan(false);
+        assert_eq!(res_restart.conversations.len(), 1);
+        assert_eq!(res_restart.conversations[0].summary.exact.total_tokens, 5300);
+        let detail = build_conversation_detail(&res_restart, "conv-1").expect("deleted detail");
+        assert!(!detail.turns.is_empty());
     }
 
     #[test]

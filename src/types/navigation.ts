@@ -4,6 +4,7 @@ export type Page =
   | 'api-relay'
   | 'overview'
   | 'antigravity-usage'
+  | 'deepseek-harness'
   | 'codex'
   | 'claude'
   | 'claude-cli'
@@ -42,6 +43,7 @@ export const MAIN_WINDOW_NAVIGABLE_PAGES: readonly Page[] = [
   'api-relay',
   'overview',
   'antigravity-usage',
+  'deepseek-harness',
   'codex',
   'claude',
   'claude-cli',

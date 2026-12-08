@@ -208,6 +208,7 @@ function resolveInstanceStoreApi(platformId: PlatformId): FloatingCardInstanceSt
     case 'codex':
       return useCodexInstanceStore.getState();
     case 'codex_api_service':
+    case 'deepseek_harness':
     case 'workbuddy_ai':
       return null;
     case 'claude_manager':
@@ -509,6 +510,7 @@ export function FloatingCardWindow() {
           ]);
           break;
         case 'codex_api_service':
+        case 'deepseek_harness':
           break;
         case 'claude_manager':
           await Promise.allSettled([
@@ -887,6 +889,7 @@ export function FloatingCardWindow() {
           actualCurrentAccount: codexCurrent,
         };
       case 'codex_api_service':
+      case 'deepseek_harness':
         return {
           accounts: [],
           actualCurrentAccount: null,
@@ -1045,6 +1048,7 @@ export function FloatingCardWindow() {
       case 'codex':
         return getRecommendedCodexAccount(codexAccounts, effectiveCurrentId);
       case 'codex_api_service':
+      case 'deepseek_harness':
         return null;
       case 'claude_manager':
         return getRecommendedClaudeAccount(claudeAccounts, effectiveCurrentId);
@@ -1155,6 +1159,7 @@ export function FloatingCardWindow() {
       case 'codex':
         return buildCodexAccountPresentation(viewedAccount as typeof codexAccounts[number], t);
       case 'codex_api_service':
+      case 'deepseek_harness':
         return null;
       case 'claude_manager':
         return buildClaudeAccountPresentation(viewedAccount as typeof claudeAccounts[number], t);

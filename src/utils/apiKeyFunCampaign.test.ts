@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import type { AnnouncementState } from '../types/announcement';
 import {
   APIKEY_FUN_CAMPAIGN,
@@ -49,25 +49,13 @@ test('cached campaign announcement and unread badge disappear outside the period
   assert.equal(filterApiKeyFunCampaignAnnouncement({ ...state, popupAnnouncement: other }, false).popupAnnouncement, other);
 });
 
-test('remote announcement is available to all versions and languages, with matching dates and affiliate URL', () => {
+test('remote announcement feed has ads and promotions disabled', () => {
   const feed = JSON.parse(readFileSync(new URL('../../announcements.json', import.meta.url), 'utf8'));
-  const notices = feed.announcements.filter((item: { id: string }) => item.id === APIKEY_FUN_CAMPAIGN.id);
-  assert.equal(notices.length, 1);
-  const notice = notices[0];
-  assert.equal(notice.targetVersions, '*');
-  assert.deepEqual(notice.targetLanguages, ['*']);
-  assert.equal(notice.createdAt, APIKEY_FUN_CAMPAIGN.startsAt);
-  assert.equal(notice.expiresAt, APIKEY_FUN_CAMPAIGN.expiresAt);
-  assert.equal(notice.action.type, 'url');
-  assert.equal(notice.action.target, APIKEY_FUN_CAMPAIGN.url);
-  assert.equal(notice.popup, false);
-  for (const file of readdirSync(new URL('../locales/', import.meta.url)).filter((name) => name.endsWith('.json'))) {
-    const locale = JSON.parse(readFileSync(new URL(`../locales/${file}`, import.meta.url), 'utf8'));
-    const translated = notice.locales[file.slice(0, -5)];
-    assert.ok(translated, `Missing announcement locale: ${file}`);
-    assert.equal(translated.actionLabel, locale.apiKeyFun.campaign.action);
-    assert.ok(translated.content.includes(locale.apiKeyFun.campaign.period));
-  }
+  assert.equal(feed.apiRelayEnabled, false);
+  assert.equal(feed.topRightAdsEnabled, false);
+  assert.deepEqual(feed.topRightAds, []);
+  assert.equal(feed.sponsorModule, null);
+  assert.deepEqual(feed.announcements, []);
 });
 
 test('campaign link retains uppercase affiliate code while ordinary registration stays unchanged', () => {

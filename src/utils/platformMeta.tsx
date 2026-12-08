@@ -18,6 +18,7 @@ import { MinimaxCodeIcon } from '../components/icons/MinimaxCodeIcon';
 import { ZedIcon } from '../components/icons/ZedIcon';
 import { ZcodeIcon } from '../components/icons/ZcodeIcon';
 import { T3CodeIcon } from '../components/icons/T3CodeIcon';
+import { DeepSeekHarnessIcon } from '../components/icons/DeepSeekHarnessIcon';
 export function getPlatformLabel(platformId: PlatformId, _t: TFunction): string {
   switch (platformId) {
     case 'antigravity':
@@ -68,6 +69,8 @@ export function getPlatformLabel(platformId: PlatformId, _t: TFunction): string 
       return _t('nav.workbuddyAi');
     case 'minimaxcode':
       return 'MiniMax Code';
+    case 'deepseek_harness':
+      return 'DeepSeek Harness';
     default:
       return platformId;
   }
@@ -122,6 +125,8 @@ export function renderPlatformIcon(platformId: PlatformId, size = 20): ReactNode
       return <WorkbuddyIcon style={{ width: size, height: size }} />;
     case 'minimaxcode':
       return <MinimaxCodeIcon style={{ width: size, height: size }} />;
+    case 'deepseek_harness':
+      return <DeepSeekHarnessIcon style={{ width: size, height: size }} />;
     default:
       return null;
   }

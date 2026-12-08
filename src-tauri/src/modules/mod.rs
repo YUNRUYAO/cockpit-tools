@@ -137,6 +137,7 @@ pub mod cursor_oauth;
 #[path = "../../../crates/cockpit-core/src/modules/data_paths.rs"]
 pub mod data_paths;
 pub mod db;
+pub mod deepseek_harness_usage;
 pub mod deferred_account_rewrite;
 pub mod diagnostics;
 pub mod external_import;

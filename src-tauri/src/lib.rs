@@ -616,6 +616,36 @@ pub fn run() {
                 modules::codex_local_access::restore_instance_gateways_on_startup().await;
             });
 
+            // 后台定期增量归档会话 Token 用量（防止会话在未打开用量面板前被删除而丢失 Token 记录）
+            std::thread::spawn(|| {
+                for _ in 0..40 {
+                    if modules::app_lifecycle::is_shutdown_started() {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                loop {
+                    if modules::app_lifecycle::is_shutdown_started() {
+                        return;
+                    }
+                    let _ = modules::antigravity_token_usage::sync_token_usage(false, None);
+                    if modules::app_lifecycle::is_shutdown_started() {
+                        return;
+                    }
+                    modules::codex_session_usage::sync_session_usage_background();
+                    if modules::app_lifecycle::is_shutdown_started() {
+                        return;
+                    }
+                    modules::deepseek_harness_usage::sync_usage_background();
+                    for _ in 0..120 {
+                        if modules::app_lifecycle::is_shutdown_started() {
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                    }
+                }
+            });
+
             // 会话一次性迁移：清理历史库与会话日志里第三方（DeepSeek 等）留下的 reasoning
             // content / 假 encrypted_content。每个 profile 目录只做一次，后台执行，不阻塞启动；
             // 新的脏数据已由网关响应出口拦截。
@@ -2041,6 +2071,11 @@ pub fn run() {
             commands::antigravity_token_usage::antigravity_get_token_usage_settings,
             commands::antigravity_token_usage::antigravity_set_token_usage_data_dir,
             commands::antigravity_token_usage::antigravity_set_rehydrate_enabled,
+            commands::deepseek_harness_usage::deepseek_harness_query_usage,
+            commands::deepseek_harness_usage::deepseek_harness_sync_usage,
+            commands::deepseek_harness_usage::deepseek_harness_get_session_detail,
+            commands::deepseek_harness_usage::deepseek_harness_get_usage_settings,
+            commands::deepseek_harness_usage::deepseek_harness_set_usage_data_dir,
         ])
         .build(context)
         .expect("error while building tauri application");

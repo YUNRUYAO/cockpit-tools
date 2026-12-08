@@ -334,6 +334,7 @@ const ACCOUNT_LOADERS: Record<PlatformId, AccountLoader> = {
   workbuddy: async () => (await workbuddyService.listWorkbuddyAccounts()) as unknown as TransferAccountRecord[],
   minimaxcode: async () =>
     (await minimaxCodeService.listMinimaxCodeAccounts()) as unknown as TransferAccountRecord[],
+  deepseek_harness: async () => [],
 };
 
 const LEGACY_IMPORTERS: Record<PlatformId, ((jsonContent: string) => Promise<unknown[]>) | undefined> = {
@@ -361,6 +362,7 @@ const LEGACY_IMPORTERS: Record<PlatformId, ((jsonContent: string) => Promise<unk
   workbuddy: workbuddyService.importWorkbuddyFromJson,
   workbuddy_ai: workbuddyAiService.importFromJson,
   minimaxcode: minimaxCodeService.importMinimaxCodeFromJson,
+  deepseek_harness: undefined,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {

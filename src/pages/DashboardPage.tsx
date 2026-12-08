@@ -85,7 +85,6 @@ import { useCodexRelayBalanceDisabled } from '../hooks/useCodexRelayBalanceDisab
 import { canShowCodexProviderBalance, isDeepSeekAccount, isMoonshotBalanceUrl } from '../utils/codexDeepSeekAccess';
 import { ModelProviderUsagePanel } from '../components/model-provider/ModelProviderUsagePanel';
 import './DashboardPage.css';
-import apiKeyFunIcon from '../assets/icons/apikey-fun.png';
 import { RobotIcon } from '../components/icons/RobotIcon';
 import { CodexIcon } from '../components/icons/CodexIcon';
 import { requestCodexResetCreditDetails } from '../utils/codexResetCreditNavigation';
@@ -102,7 +101,6 @@ import { isAccountPlatform, PlatformId, PLATFORM_PAGE_MAP } from '../types/platf
 import { getPlatformLabel, renderPlatformIcon } from '../utils/platformMeta';
 import { useAntigravityRuntimeTarget } from '../hooks/useAntigravityRuntimeTarget';
 import { ManualHelpIconButton } from '../components/ManualHelpIconButton';
-import { AnnouncementCenter } from '../components/AnnouncementCenter';
 import { isPrivacyModeEnabledByDefault, maskSensitiveValue } from '../utils/privacy';
 import { DisplayGroup, getDisplayGroups } from '../services/groupService';
 import {
@@ -2812,6 +2810,7 @@ export function DashboardPage({
     workbuddy: stats.workbuddy,
     workbuddy_ai: workbuddyAiAccounts.length,
     minimaxcode: stats.minimaxcode,
+    deepseek_harness: 0,
   };
 
   const entryCounts = useMemo(() => {
@@ -3815,7 +3814,6 @@ export function DashboardPage({
           <button className="header-action-btn" onClick={onOpenPlatformLayout}>
             <span>{t('platformLayout.title', '平台布局')}</span>
           </button>
-          <AnnouncementCenter onNavigate={onNavigate} variant="inline" trigger="button" />
         </div>
       </div>
 
@@ -3844,22 +3842,7 @@ export function DashboardPage({
 
         {visibleDashboardEntryOrder.map((entryId) => {
           if (entryId === API_RELAY_LAYOUT_ENTRY_ID) {
-            return (
-              <button
-                className="stat-card stat-card-button"
-                key="api-relay"
-                onClick={() => onNavigate('api-relay')}
-                title={t('dashboard.apiRelay.openLocalConfig', '打开本地配置页')}
-              >
-                <div className="stat-icon-bg info">
-                  <img src={apiKeyFunIcon} alt="" className="dashboard-api-relay-stat-icon" />
-                </div>
-                <div className="stat-info">
-                  <span className="stat-label">{t('nav.apiRelay', '中转站')}</span>
-                  <span className="stat-value">1</span>
-                </div>
-              </button>
-            );
+            return null;
           }
 
           const entryPlatformIds = resolveEntryPlatformIds(entryId, platformGroups).filter(
@@ -3932,7 +3915,11 @@ export function DashboardPage({
               </div>
               <div className="stat-info">
                 <span className="stat-label">{label}</span>
-                <span className="stat-value">{entryCounts.get(entryId) ?? 0}</span>
+                <span className="stat-value">
+                  {platformId === 'deepseek_harness'
+                    ? t('antigravityTokenUsage.tab', '会话用量')
+                    : (entryCounts.get(entryId) ?? 0)}
+                </span>
               </div>
             </button>
           );

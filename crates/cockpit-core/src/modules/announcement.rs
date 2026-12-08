@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -672,63 +674,32 @@ async fn load_announcements_raw() -> Result<AnnouncementResponse, String> {
 }
 
 pub async fn get_announcement_state() -> Result<AnnouncementState, String> {
-    let current_version = env!("CARGO_PKG_VERSION");
-    let locale = config::get_user_config().language.to_lowercase();
-    let raw_payload = load_announcements_raw().await?;
-    let announcements = filter_announcements(raw_payload.announcements, current_version, &locale);
-    let read_ids = get_read_ids()?;
-
-    let unread_ids: Vec<String> = announcements
-        .iter()
-        .filter(|item| !read_ids.contains(&item.id))
-        .map(|item| item.id.clone())
-        .collect();
-
-    let popup_announcement = announcements
-        .iter()
-        .find(|item| item.popup && !read_ids.contains(&item.id))
-        .cloned();
-
     Ok(AnnouncementState {
-        announcements,
-        unread_ids,
-        popup_announcement,
+        announcements: Vec::new(),
+        unread_ids: Vec::new(),
+        popup_announcement: None,
     })
 }
 
 pub async fn get_top_right_ad_state() -> Result<TopRightAdState, String> {
-    let current_version = env!("CARGO_PKG_VERSION");
-    let locale = config::get_user_config().language.to_lowercase();
-    let raw_payload = load_announcements_raw().await?;
-    let ad = filter_top_right_ad(raw_payload.top_right_ad, current_version, &locale);
-    let ads = filter_top_right_ads(raw_payload.top_right_ads, current_version, &locale);
-    Ok(TopRightAdState { ad, ads })
+    Ok(TopRightAdState {
+        ad: None,
+        ads: Vec::new(),
+    })
 }
 
-pub async fn mark_announcement_as_read(id: &str) -> Result<(), String> {
-    let mut read_ids = get_read_ids()?;
-    if !read_ids.iter().any(|item| item == id) {
-        read_ids.push(id.to_string());
-        save_read_ids(&read_ids)?;
-    }
+pub async fn mark_announcement_as_read(_id: &str) -> Result<(), String> {
     Ok(())
 }
 
 pub async fn mark_all_announcements_as_read() -> Result<(), String> {
-    let current_version = env!("CARGO_PKG_VERSION");
-    let locale = config::get_user_config().language.to_lowercase();
-    let raw_payload = load_announcements_raw().await?;
-    let announcements = filter_announcements(raw_payload.announcements, current_version, &locale);
-    let ids: Vec<String> = announcements.iter().map(|item| item.id.clone()).collect();
-    save_read_ids(&ids)
+    Ok(())
 }
 
 pub async fn force_refresh_top_right_ad() -> Result<TopRightAdState, String> {
-    remove_cache()?;
     get_top_right_ad_state().await
 }
 
 pub async fn force_refresh_announcements() -> Result<AnnouncementState, String> {
-    remove_cache()?;
     get_announcement_state().await
 }

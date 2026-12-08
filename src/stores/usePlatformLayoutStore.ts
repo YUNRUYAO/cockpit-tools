@@ -541,11 +541,16 @@ function defaultSidebarEntryIds(
   groups: PlatformLayoutGroup[],
   orderedEntryIds = buildEntryOrderFromPlatformOrder(defaultPlatformOrder(), groups),
 ): PlatformLayoutEntryId[] {
-  return orderedEntryIds.slice(0, 5);
+  const base = orderedEntryIds.slice(0, 5);
+  const dshEntry = makePlatformEntryId('deepseek_harness');
+  if (orderedEntryIds.includes(dshEntry) && !base.includes(dshEntry)) {
+    return [...base, dshEntry];
+  }
+  return base;
 }
 
 function defaultSidebarPlatformIds(): PlatformId[] {
-  return ['claude_manager', 'codex', 'antigravity', 'zed', 'github-copilot'];
+  return ['claude_manager', 'codex', 'antigravity', 'zed', 'github-copilot', 'deepseek_harness'];
 }
 
 function normalizeHidden(hidden: PlatformId[]): PlatformId[] {
@@ -641,6 +646,9 @@ function normalizeGroupName(raw: unknown, fallbackPlatform: PlatformId): string 
   }
   if (fallbackPlatform === 'minimaxcode') {
     return 'MiniMax Code';
+  }
+  if (fallbackPlatform === 'deepseek_harness') {
+    return 'DeepSeek Harness';
   }
   if (fallbackPlatform === 'qoder') {
     return 'Qoder';

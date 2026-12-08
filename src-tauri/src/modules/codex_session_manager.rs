@@ -735,6 +735,24 @@ mod token_stats;
 
 pub use token_stats::get_session_token_stats_across_instances;
 
+pub fn list_trashed_rollout_paths_for_instance(
+    instance_id: &str,
+    instance_root: &Path,
+) -> Vec<PathBuf> {
+    let Ok(entries) = load_trash_entries() else {
+        return Vec::new();
+    };
+    entries
+        .into_iter()
+        .filter(|entry| {
+            entry.manifest.instance_id == instance_id
+                || entry.manifest.instance_root == instance_root
+        })
+        .map(|entry| entry.trashed_rollout_path)
+        .filter(|path| path.is_file())
+        .collect()
+}
+
 pub fn move_sessions_to_trash_across_instances(
     session_ids: Vec<String>,
 ) -> Result<CodexSessionTrashSummary, String> {
@@ -746,6 +764,9 @@ pub fn move_sessions_to_trash_across_instances(
     if requested_ids.is_empty() {
         return Err("请至少选择一条会话".to_string());
     }
+
+    // Archive latest token usage before moving session rollout files out of active directories.
+    crate::modules::codex_session_usage::sync_session_usage_before_delete();
 
     let instances = collect_instances()?;
     let process_entries = modules::process::collect_codex_process_entries();
@@ -911,6 +932,9 @@ pub fn delete_trashed_sessions_across_instances(
         });
     }
 
+    // Ensure any unsynced token usage in trashed rollouts is persisted before permanent deletion.
+    crate::modules::codex_session_usage::sync_session_usage_before_delete();
+
     let (deleted_session_ids, deleted_entry_count, freed_size_bytes) =
         delete_trash_entries(&entries)?;
     Ok(CodexSessionTrashDeleteSummary {
@@ -927,6 +951,7 @@ pub fn delete_trashed_sessions_across_instances(
 }
 
 pub fn empty_session_trash_across_instances() -> Result<CodexSessionTrashDeleteSummary, String> {
+    crate::modules::codex_session_usage::sync_session_usage_before_delete();
     let entries = match load_trash_entries() {
         Ok(entries) => entries,
         Err(error) => {

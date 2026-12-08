@@ -78,6 +78,7 @@ if (process.platform !== 'win32') {
 }
 
 const vcvarsCandidates = [
+  path.join(os.homedir(), '.msvc-toolchain', 'msvc', 'setup_x64.bat'),
   'C:\\Program Files\\Microsoft Visual Studio\\2022\\Professional\\VC\\Auxiliary\\Build\\vcvars64.bat',
   'C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Auxiliary\\Build\\vcvars64.bat',
   'C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\Auxiliary\\Build\\vcvars64.bat',

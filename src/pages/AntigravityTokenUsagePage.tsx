@@ -1610,6 +1610,14 @@ export function AntigravityTokenUsagePage({
                                 </span>
                               </>
                             ) : null}
+                            {conv.status === 'deleted' ? (
+                              <>
+                                {' '}
+                                <span className="ag-source-badge">
+                                  {t('antigravityTokenUsage.table.deletedBadge', '已删除')}
+                                </span>
+                              </>
+                            ) : null}
                           </td>
                           <td title={conv.modelDisplayNames.join(', ')}>
                             {conv.primaryModelDisplayName || '—'}

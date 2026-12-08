@@ -379,6 +379,7 @@ const FALLBACK_PLATFORM_SETTINGS_ORDER: Record<PlatformId, number> = {
   workbuddy_ai: 22,
   zed: 19,
   minimaxcode: 20,
+  deepseek_harness: 24,
 };
 type ConfigUpdatedEventDetail = {
   source?: string;

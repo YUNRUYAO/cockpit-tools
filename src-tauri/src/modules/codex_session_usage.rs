@@ -401,6 +401,39 @@ pub fn sync_session_usage(
     Ok(result)
 }
 
+pub fn sync_session_usage_before_delete() {
+    let Ok(store) = SessionUsageStore::open_default() else {
+        return;
+    };
+    let guard = sync_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Ok(instances) = collect_usage_instances() {
+        if let Ok(result) = store.sync(false, &instances) {
+            record_clean_sync(result.errors.is_empty() && result.deferred_files == 0);
+        }
+    }
+    drop(guard);
+}
+
+pub fn sync_session_usage_background() {
+    if is_recent_clean_sync(None) {
+        return;
+    }
+    let Ok(store) = SessionUsageStore::open_default() else {
+        return;
+    };
+    let Ok(guard) = sync_lock().try_lock() else {
+        return;
+    };
+    if let Ok(instances) = collect_usage_instances() {
+        if let Ok(result) = store.sync(false, &instances) {
+            record_clean_sync(result.errors.is_empty() && result.deferred_files == 0);
+        }
+    }
+    drop(guard);
+}
+
 /// Fast read-only lookup of per-rollout cumulative token totals from persisted parser checkpoints.
 /// Only returns entries whose `(modified_nanos, size, compressed, complete)` match disk metadata.
 pub fn lookup_cached_rollout_token_stats(
@@ -594,20 +627,102 @@ impl SessionUsageStore {
         instances: &[UsageInstance],
     ) -> Result<CodexSessionUsageSyncResult, String> {
         let mut conn = self.open_conn()?;
+        let mut precollected_files: Vec<Vec<DiscoveredRolloutFile>> =
+            Vec::with_capacity(instances.len());
+        for instance in instances {
+            precollected_files.push(collect_codex_session_files_for_instance(instance));
+        }
+
         if rebuild {
+            // Only clear sync state and events for rollout files that STILL exist on disk,
+            // preserving historical token usage records of sessions that the user already deleted!
             conn.execute_batch(
-                "
-                DELETE FROM session_usage_events;
-                DELETE FROM session_log_sync;
-                DELETE FROM session_parser_checkpoints;
-                DELETE FROM session_parent_sync;
-                DELETE FROM session_parent_signatures;
-                DELETE FROM session_rewrite_state;
-                DELETE FROM session_rewrite_events;
-                DELETE FROM session_usage_meta;
-                ",
+                "PRAGMA foreign_keys = ON;
+                 CREATE TEMP TABLE IF NOT EXISTS temp_rebuild_live_paths (
+                     file_path TEXT PRIMARY KEY
+                 );
+                 DELETE FROM temp_rebuild_live_paths;",
             )
-            .map_err(|error| format!("清空会话用量缓存失败: {error}"))?;
+            .map_err(|error| format!("准备会话用量重扫列表失败: {error}"))?;
+            {
+                let tx = conn
+                    .unchecked_transaction()
+                    .map_err(|error| format!("开启会话用量重扫事务失败: {error}"))?;
+                {
+                    let mut live_paths = HashSet::new();
+                    let mut live_file_names = HashSet::new();
+                    for files in &precollected_files {
+                        for file in files {
+                            let logical = logical_rollout_path(&file.path);
+                            if let Some(file_name) = logical.file_name() {
+                                live_file_names.insert(file_name.to_os_string());
+                            }
+                            live_paths.insert(logical.to_string_lossy().into_owned());
+                        }
+                    }
+
+                    let mut tracked_paths = Vec::new();
+                    {
+                        let mut stmt = tx
+                            .prepare(
+                                "SELECT file_path FROM session_log_sync
+                                 UNION SELECT file_path FROM session_usage_events
+                                 UNION SELECT file_path FROM session_parser_checkpoints
+                                 UNION SELECT file_path FROM session_parent_sync
+                                 UNION SELECT file_path FROM session_parent_signatures
+                                 UNION SELECT file_path FROM session_rewrite_state
+                                 UNION SELECT file_path FROM session_rewrite_events",
+                            )
+                            .map_err(|error| format!("读取已记录会话路径失败: {error}"))?;
+                        let rows = stmt
+                            .query_map([], |row| row.get::<_, String>(0))
+                            .map_err(|error| format!("查询已记录会话路径失败: {error}"))?;
+                        for row in rows {
+                            let path = row
+                                .map_err(|error| format!("解析已记录会话路径失败: {error}"))?;
+                            if live_paths.contains(&path)
+                                || Path::new(&path)
+                                    .file_name()
+                                    .is_some_and(|name| live_file_names.contains(name))
+                            {
+                                tracked_paths.push(path);
+                            }
+                        }
+                    }
+
+                    let mut insert_live = tx
+                        .prepare("INSERT OR IGNORE INTO temp_rebuild_live_paths (file_path) VALUES (?1)")
+                        .map_err(|error| format!("写入重扫路径失败: {error}"))?;
+                    for path in live_paths.iter().chain(tracked_paths.iter()) {
+                        insert_live
+                            .execute([path.as_str()])
+                            .map_err(|error| format!("记录重扫路径失败: {error}"))?;
+                    }
+                }
+                tx.execute_batch(
+                    "
+                    DELETE FROM session_usage_events
+                        WHERE file_path IN (SELECT file_path FROM temp_rebuild_live_paths);
+                    DELETE FROM session_log_sync
+                        WHERE file_path IN (SELECT file_path FROM temp_rebuild_live_paths);
+                    DELETE FROM session_parser_checkpoints
+                        WHERE file_path IN (SELECT file_path FROM temp_rebuild_live_paths);
+                    DELETE FROM session_parent_sync
+                        WHERE file_path IN (SELECT file_path FROM temp_rebuild_live_paths);
+                    DELETE FROM session_parent_signatures
+                        WHERE file_path IN (SELECT file_path FROM temp_rebuild_live_paths);
+                    DELETE FROM session_rewrite_state
+                        WHERE file_path IN (SELECT file_path FROM temp_rebuild_live_paths);
+                    DELETE FROM session_rewrite_events
+                        WHERE file_path IN (SELECT file_path FROM temp_rebuild_live_paths);
+                    DELETE FROM session_usage_meta;
+                    DROP TABLE temp_rebuild_live_paths;
+                    ",
+                )
+                .map_err(|error| format!("清理现存会话用量缓存失败: {error}"))?;
+                tx.commit()
+                    .map_err(|error| format!("提交重扫清理事务失败: {error}"))?;
+            }
             if let Ok(mut caches) = replay_caches().lock() {
                 *caches = ReplayCaches::default();
             }
@@ -620,7 +735,7 @@ impl SessionUsageStore {
             ..CodexSessionUsageSyncResult::default()
         };
 
-        for instance in instances {
+        for (instance, files) in instances.iter().zip(precollected_files.into_iter()) {
             if crate::modules::app_lifecycle::is_shutdown_started() {
                 invalidate_usage_bucket_snapshot();
                 return Ok(result);
@@ -632,7 +747,6 @@ impl SessionUsageStore {
                     |row| row.get::<_, bool>(0),
                 )
                 .unwrap_or(true);
-            let files = collect_codex_session_files_with_meta(&instance.data_dir);
             let rollout_index = build_rollout_index(&files);
             result.files_scanned = result.files_scanned.saturating_add(files.len() as u32);
             sync_instance_files(
@@ -876,6 +990,50 @@ fn collect_codex_session_files(codex_dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+fn collect_codex_session_files_for_instance(instance: &UsageInstance) -> Vec<DiscoveredRolloutFile> {
+    #[allow(unused_mut)]
+    let mut files = collect_codex_session_files_with_meta(&instance.data_dir);
+    #[cfg(not(test))]
+    {
+        let trashed_paths = crate::modules::codex_session_manager::list_trashed_rollout_paths_for_instance(
+            &instance.id,
+            &instance.data_dir,
+        );
+        if !trashed_paths.is_empty() {
+            let existing_names: HashSet<_> = files
+                .iter()
+                .filter_map(|file| {
+                    logical_rollout_path(&file.path)
+                        .file_name()
+                        .map(ToOwned::to_owned)
+                })
+                .collect();
+            for trashed_path in trashed_paths {
+                if !is_rollout_path(&trashed_path) {
+                    continue;
+                }
+                let already_present = logical_rollout_path(&trashed_path)
+                    .file_name()
+                    .is_some_and(|name| existing_names.contains(name));
+                if already_present {
+                    continue;
+                }
+                if let Ok(metadata) = fs::metadata(&trashed_path) {
+                    if metadata.is_file() {
+                        files.push(DiscoveredRolloutFile {
+                            modified: metadata_modified_nanos(&metadata),
+                            size: metadata.len(),
+                            path: trashed_path,
+                        });
+                    }
+                }
+            }
+            files.sort_by(|left, right| left.path.cmp(&right.path));
+        }
+    }
+    files
+}
+
 fn collect_codex_session_files_with_meta(codex_dir: &Path) -> Vec<DiscoveredRolloutFile> {
     let mut files = Vec::new();
     let sessions_dir = codex_dir.join("sessions");
@@ -1099,12 +1257,15 @@ fn inherit_archived_cursor(
     file_path: &Path,
     cursors: &HashMap<String, SyncCursorState>,
 ) -> Result<Option<(i64, i64, i64)>, String> {
-    if file_path
+    let is_archived = file_path
         .parent()
         .and_then(Path::file_name)
         .and_then(|name| name.to_str())
-        != Some("archived_sessions")
-    {
+        == Some("archived_sessions");
+    let is_trashed = file_path
+        .to_string_lossy()
+        .contains("cockpit-tools-codex-session-trash");
+    if !is_archived && !is_trashed {
         return Ok(None);
     }
     let Some(file_name) = file_path.file_name().and_then(|name| name.to_str()) else {

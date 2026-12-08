@@ -24,7 +24,8 @@ export type PlatformId =
   | 'trae_solo_cn'
   | 'workbuddy'
   | 'workbuddy_ai'
-  | 'minimaxcode';
+  | 'minimaxcode'
+  | 'deepseek_harness';
 
 export const ALL_PLATFORM_IDS: PlatformId[] = [
   'claude_manager',
@@ -51,10 +52,11 @@ export const ALL_PLATFORM_IDS: PlatformId[] = [
   'workbuddy',
   'workbuddy_ai',
   'minimaxcode',
+  'deepseek_harness',
 ];
 
 /** Platforms that do not own account lists (service / feature pages). */
-export const ACCOUNTLESS_PLATFORM_IDS: readonly PlatformId[] = ['codex_api_service'];
+export const ACCOUNTLESS_PLATFORM_IDS: readonly PlatformId[] = ['codex_api_service', 'deepseek_harness'];
 
 export function isAccountPlatform(platformId: PlatformId): boolean {
   return !ACCOUNTLESS_PLATFORM_IDS.includes(platformId);
@@ -95,4 +97,5 @@ export const PLATFORM_PAGE_MAP: Record<PlatformId, Page> = {
   workbuddy: 'workbuddy',
   workbuddy_ai: 'workbuddy_ai',
   minimaxcode: 'minimaxcode',
+  deepseek_harness: 'deepseek-harness',
 };

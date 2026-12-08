@@ -982,3 +982,71 @@ fn parallel_lpt_sync_and_snapshot_query_match_sql_across_filters() {
 
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn deleted_rollout_preserves_usage_across_sync_and_rebuild() {
+    let dir = make_temp_dir("deleted-rollout-preserves-usage");
+    let db_path = dir.join("codex_session_usage.sqlite");
+    let home = dir.join("codex-home");
+    let sessions_dir = home.join("sessions/2026/11/10");
+    let deleted_id = "11111111-2222-3333-4444-555555555555";
+    let kept_id = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+    let deleted_file = sessions_dir.join(format!("rollout-2026-11-10T10-00-00-{deleted_id}.jsonl"));
+    let kept_file = sessions_dir.join(format!("rollout-2026-11-10T10-05-00-{kept_id}.jsonl"));
+    let ts = Local
+        .with_ymd_and_hms(2026, 11, 10, 10, 0, 0)
+        .single()
+        .unwrap();
+
+    write_jsonl(
+        &deleted_file,
+        &[
+            json!({
+                "timestamp": ts.to_rfc3339(),
+                "type": "session_meta",
+                "payload": { "id": deleted_id, "cwd": "/work/deleted", "title": "Deleted Session" }
+            }),
+            turn_context("gpt-5.4"),
+            token_count_with_last(1_000, 200, 300, 1_000, 200, 300, "codex", &ts.to_rfc3339()),
+        ],
+    );
+    write_jsonl(
+        &kept_file,
+        &[
+            json!({
+                "timestamp": ts.to_rfc3339(),
+                "type": "session_meta",
+                "payload": { "id": kept_id, "cwd": "/work/kept", "title": "Kept Session" }
+            }),
+            turn_context("gpt-5.4"),
+            token_count_with_last(2_000, 400, 500, 2_000, 400, 500, "codex", &ts.to_rfc3339()),
+        ],
+    );
+
+    let store = SessionUsageStore::open_path(db_path);
+    let instances = vec![UsageInstance {
+        id: DEFAULT_INSTANCE_ID.to_string(),
+        name: DEFAULT_INSTANCE_NAME.to_string(),
+        data_dir: home,
+    }];
+
+    store.sync(false, &instances).unwrap();
+    let initial = store.query(&CodexSessionUsageQuery::default()).unwrap();
+    assert_eq!(initial.totals.total_tokens, 3_800);
+    assert_eq!(initial.totals.request_count, 2);
+
+    // Delete the first session rollout file on disk and verify both incremental sync and full rebuild keep its tokens!
+    fs::remove_file(&deleted_file).unwrap();
+
+    store.sync(false, &instances).unwrap();
+    let after_del = store.query(&CodexSessionUsageQuery::default()).unwrap();
+    assert_eq!(after_del.totals.total_tokens, 3_800);
+    assert_eq!(after_del.totals.request_count, 2);
+
+    store.sync(true, &instances).unwrap();
+    let after_rebuild = store.query(&CodexSessionUsageQuery::default()).unwrap();
+    assert_eq!(after_rebuild.totals.total_tokens, 3_800);
+    assert_eq!(after_rebuild.totals.request_count, 2);
+
+    fs::remove_dir_all(&dir).ok();
+}

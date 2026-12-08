@@ -468,6 +468,7 @@ pub fn is_platform_enabled(platform_id: &str) -> bool {
     let normalize = |id: &str| match id.trim() {
         "antigravity_ide" => Some("antigravity_ide"),
         "codex_api_service" => Some("codex_api_service"),
+        "deepseek_harness" => Some("deepseek_harness"),
         "workbuddy_ai" => Some("workbuddy_ai"),
         "claude" => Some(PLATFORM_CLAUDE_MANAGER),
         "github_copilot" => Some(PLATFORM_GITHUB_COPILOT),
